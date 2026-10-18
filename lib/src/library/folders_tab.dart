@@ -5,6 +5,7 @@ import '../formatting.dart';
 import '../native_bridge.dart';
 import '../player/mini_player.dart';
 import '../player/player_controller.dart';
+import '../playlists/playlists_ui.dart';
 import '../theme.dart';
 import '../ui/common.dart';
 import '../ui/header_scroll_view.dart';
@@ -129,53 +130,110 @@ void openFolder(BuildContext context, String path) {
 }
 
 /// The songs of one folder. Looked up again on every library change, so deleted files go away.
-class FolderPage extends StatelessWidget {
+/// Long-press a song to select several and add them to a playlist.
+class FolderPage extends StatefulWidget {
   const FolderPage({super.key, required this.path});
 
   final String path;
 
   @override
+  State<FolderPage> createState() => _FolderPageState();
+}
+
+class _FolderPageState extends State<FolderPage> {
+  final _selected = <String>{}; // Uris.
+
+  void _toggle(Track track) => setState(() => _selected.remove(track.uri) || _selected.add(track.uri));
+
+  @override
   Widget build(BuildContext context) {
     final library = LibraryController.instance;
+    final path = widget.path;
     return ListenableBuilder(
       listenable: library,
       builder: (context, _) {
         final folder = library.folder(path);
         final tracks = folder?.tracks ?? const <Track>[];
         final name = folder?.name ?? (path.isEmpty ? '/' : path.split('/').last);
-        return Scaffold(
-          extendBody: true,
-          body: HeaderScrollView(
-            title: name,
-            subtitle: [
-              if (path.isNotEmpty) path,
-              songCount(tracks.length),
-              if (tracks.isNotEmpty) formatTotalDuration(folder!.durationMs),
-            ].join(' · '),
-            slivers: [
-              if (tracks.isEmpty)
-                const SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: EmptyState(icon: Icons.folder_off_rounded, title: 'This folder is empty'),
-                )
-              else ...[
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  sliver: SliverToBoxAdapter(child: PlayShuffleButtons(tracks: tracks)),
-                ),
-                SliverList.builder(
-                  itemCount: tracks.length,
-                  itemBuilder: (context, i) => TrackTile(
-                    track: tracks[i],
-                    onTap: () => PlayerController.instance.playAll(tracks, index: i),
+        // In folder order. Deleted files drop out on their own.
+        final selected = tracks.where((t) => _selected.contains(t.uri)).toList();
+        final selecting = _selected.isNotEmpty;
+        return PopScope(
+          canPop: !selecting,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) setState(_selected.clear);
+          },
+          child: Scaffold(
+            extendBody: true,
+            body: HeaderScrollView(
+              title: selecting ? '${selected.length} selected' : name,
+              subtitle: [
+                if (path.isNotEmpty) path,
+                songCount(tracks.length),
+                if (tracks.isNotEmpty) formatTotalDuration(folder!.durationMs),
+              ].join(' · '),
+              actions: [
+                if (selecting) ...[
+                  IconButton(
+                    tooltip: 'Select all',
+                    onPressed: () => setState(() => _selected.addAll(tracks.map((t) => t.uri))),
+                    icon: const Icon(Icons.select_all_rounded),
                   ),
-                ),
+                  IconButton(
+                    tooltip: 'Cancel',
+                    onPressed: () => setState(_selected.clear),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
               ],
-            ],
+              slivers: [
+                if (tracks.isEmpty)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: EmptyState(icon: Icons.folder_off_rounded, title: 'This folder is empty'),
+                  )
+                else ...[
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    sliver: SliverToBoxAdapter(child: PlayShuffleButtons(tracks: tracks)),
+                  ),
+                  SliverList.builder(
+                    itemCount: tracks.length,
+                    itemBuilder: (context, i) => TrackTile(
+                      track: tracks[i],
+                      selected: selecting ? _selected.contains(tracks[i].uri) : null,
+                      onTap: selecting
+                          ? () => _toggle(tracks[i])
+                          : () => PlayerController.instance.playAll(tracks, index: i),
+                      onLongPress: () => _toggle(tracks[i]),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            bottomNavigationBar: selecting ? _addBar(selected) : const MiniPlayer(),
           ),
-          bottomNavigationBar: const MiniPlayer(),
         );
       },
     );
   }
+
+  Widget _addBar(List<Track> selected) => Material(
+        color: Theme.of(context).colorScheme.surfaceContainer,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+            child: FilledButton.icon(
+              onPressed: selected.isEmpty
+                  ? null
+                  : () async {
+                      if (await showAddToPlaylistSheet(context, selected) && mounted) setState(_selected.clear);
+                    },
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+              icon: const Icon(Icons.playlist_add_rounded),
+              label: Text('Add ${songCount(selected.length)} to playlist'),
+            ),
+          ),
+        ),
+      );
 }

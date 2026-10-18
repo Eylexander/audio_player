@@ -106,11 +106,26 @@ Future<void> reportAdded(ScaffoldMessengerState messenger, Playlist playlist, Ad
   });
 }
 
-/// Bottom sheet to put [tracks] into an existing or a new playlist.
-Future<void> showAddToPlaylistSheet(BuildContext context, List<Track> tracks) async {
+/// Hearts or un-hearts [track], and says so.
+Future<void> toggleFavorite(BuildContext context, Track track) async {
   final store = PlaylistStore.instance;
   await store.load();
   if (!context.mounted) return;
+  final messenger = ScaffoldMessenger.of(context);
+  final result = store.toggleFavorite(track);
+  final favorites = store.favorites;
+  if (result == null) {
+    showSnack(messenger, 'Removed from “${favorites!.name}”');
+  } else {
+    reportAdded(messenger, favorites!, result, inName: true);
+  }
+}
+
+/// Bottom sheet to put [tracks] into an existing or a new playlist. True once a playlist was picked.
+Future<bool> showAddToPlaylistSheet(BuildContext context, List<Track> tracks) async {
+  final store = PlaylistStore.instance;
+  await store.load();
+  if (!context.mounted) return false;
   final messenger = ScaffoldMessenger.of(context);
 
   void added(Playlist playlist, AddResult result) {
@@ -121,7 +136,7 @@ Future<void> showAddToPlaylistSheet(BuildContext context, List<Track> tracks) as
     }
   }
 
-  await showModalBottomSheet<void>(
+  final picked = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     builder: (sheetContext) {
@@ -153,7 +168,7 @@ Future<void> showAddToPlaylistSheet(BuildContext context, List<Track> tracks) as
                 if (name == null) return;
                 final playlist = store.create(name);
                 added(playlist, store.addTracks(playlist, tracks));
-                if (sheetContext.mounted) Navigator.pop(sheetContext);
+                if (sheetContext.mounted) Navigator.pop(sheetContext, true);
               },
             ),
             for (final playlist in store.playlists!)
@@ -164,7 +179,7 @@ Future<void> showAddToPlaylistSheet(BuildContext context, List<Track> tracks) as
                 subtitle: Text(songCount(playlist.entries.length)),
                 onTap: () {
                   added(playlist, store.addTracks(playlist, tracks));
-                  Navigator.pop(sheetContext);
+                  Navigator.pop(sheetContext, true);
                 },
               ),
           ],
@@ -172,6 +187,7 @@ Future<void> showAddToPlaylistSheet(BuildContext context, List<Track> tracks) as
       );
     },
   );
+  return picked ?? false;
 }
 
 Future<void> renamePlaylist(BuildContext context, Playlist playlist) async {
@@ -331,13 +347,44 @@ String playlistDetails(ResolvedPlaylist resolved) => [
 Future<void> showCoverPicker(BuildContext context, Playlist playlist) => showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => _CoverPicker(playlist: playlist),
+      builder: (_) => _CoverPicker(
+        current: playlist.cover,
+        onPick: (cover) => PlaylistStore.instance.setCover(playlist, cover),
+        resetTitle: 'Song covers',
+        resetSubtitle: 'Made from the first songs’ cover art',
+        resetPreview: PlaylistCover(playlist: Playlist(id: playlist.id, name: '', entries: playlist.entries), size: 56, radius: 12),
+      ),
+    );
+
+/// Bottom sheet to give a song a generated cover in this app, or go back to its own art.
+Future<void> showSongCoverPicker(BuildContext context, Track track) => showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _CoverPicker(
+        current: Settings.instance.songCovers[track.uri],
+        onPick: (cover) => Settings.instance.setSongCover(track.uri, cover),
+        resetTitle: 'Original cover',
+        resetSubtitle: 'The file’s own art. The file itself is never changed',
+        resetPreview: Artwork(uri: track.uri, size: 56, radius: 12, original: true),
+      ),
     );
 
 class _CoverPicker extends StatefulWidget {
-  const _CoverPicker({required this.playlist});
+  const _CoverPicker({
+    required this.current,
+    required this.onPick,
+    required this.resetTitle,
+    required this.resetSubtitle,
+    required this.resetPreview,
+  });
 
-  final Playlist playlist;
+  final String? current;
+
+  /// Null for the reset option.
+  final ValueChanged<String?> onPick;
+  final String resetTitle;
+  final String resetSubtitle;
+  final Widget resetPreview;
 
   @override
   State<_CoverPicker> createState() => _CoverPickerState();
@@ -354,7 +401,7 @@ class _CoverPickerState extends State<_CoverPicker> {
       ];
 
   void _pick(String? cover) {
-    PlaylistStore.instance.setCover(widget.playlist, cover);
+    widget.onPick(cover);
     Navigator.pop(context);
   }
 
@@ -362,8 +409,7 @@ class _CoverPickerState extends State<_CoverPicker> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final playlist = widget.playlist;
-    final current = CoverDesign.decode(playlist.cover);
+    final current = CoverDesign.decode(widget.current);
     // The current design stays first, so it can be kept while rolling new ones.
     final designs = [if (current != null) current, ..._designs.where((d) => d != current).take(current == null ? 12 : 11)];
 
@@ -405,22 +451,22 @@ class _CoverPickerState extends State<_CoverPicker> {
             const SizedBox(height: 12),
             option(
               selected: current == null,
-              label: 'Song covers',
+              label: widget.resetTitle,
               onTap: () => _pick(null),
               child: Container(
                 color: colors.surfaceContainerHigh,
                 padding: const EdgeInsets.all(10),
                 child: Row(
                   children: [
-                    PlaylistCover(playlist: Playlist(id: playlist.id, name: '', entries: playlist.entries), size: 56, radius: 12),
+                    widget.resetPreview,
                     const SizedBox(width: 14),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Song covers', style: theme.textTheme.titleSmall),
+                          Text(widget.resetTitle, style: theme.textTheme.titleSmall),
                           Text(
-                            'Made from the first songs’ cover art',
+                            widget.resetSubtitle,
                             style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
                           ),
                         ],

@@ -5,12 +5,13 @@ import '../cutter/editor_page.dart';
 import '../formatting.dart';
 import '../native_bridge.dart';
 import '../player/player_controller.dart';
+import '../playlists/playlist_store.dart';
 import '../playlists/playlists_ui.dart';
 import '../ui/common.dart';
 import '../ui/playing_bars.dart';
 import 'library_controller.dart';
 
-enum _TrackAction { playNext, addToQueue, addToPlaylist, removeFromPlaylist, cut, share, delete }
+enum _TrackAction { playNext, addToQueue, favorite, addToPlaylist, removeFromPlaylist, cover, cut, share, delete }
 
 /// A song row: tap plays it, the "more" button opens its actions. The song that's playing is
 /// marked with bouncing bars over its cover.
@@ -19,6 +20,8 @@ class TrackTile extends StatelessWidget {
     super.key,
     required this.track,
     required this.onTap,
+    this.onLongPress,
+    this.selected,
     this.subtitle,
     this.badge,
     this.onRemoveFromPlaylist,
@@ -26,6 +29,11 @@ class TrackTile extends StatelessWidget {
 
   final Track track;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  /// Non-null while the list is in selection mode: shows a checkbox instead of the "more" button.
+  final bool? selected;
+
   final String? subtitle;
 
   /// Short label before the subtitle, e.g. the file format.
@@ -80,11 +88,17 @@ class TrackTile extends StatelessWidget {
             ],
           ),
           onTap: onTap,
-          trailing: IconButton(
-            tooltip: 'More',
-            onPressed: () => showTrackActions(context, track, onRemoveFromPlaylist: onRemoveFromPlaylist),
-            icon: const Icon(Icons.more_vert_rounded),
-          ),
+          onLongPress: onLongPress,
+          selected: selected ?? false,
+          selectedColor: colors.onSurface,
+          selectedTileColor: colors.secondaryContainer.withValues(alpha: 0.5),
+          trailing: selected != null
+              ? Checkbox(value: selected, shape: const CircleBorder(), onChanged: (_) => onTap())
+              : IconButton(
+                  tooltip: 'More',
+                  onPressed: () => showTrackActions(context, track, onRemoveFromPlaylist: onRemoveFromPlaylist),
+                  icon: const Icon(Icons.more_vert_rounded),
+                ),
         );
       },
     );
@@ -138,9 +152,14 @@ Future<void> showTrackActions(BuildContext context, Track track, {VoidCallback? 
               const SizedBox(height: 4),
               item(Icons.playlist_play_rounded, 'Play next', _TrackAction.playNext),
               item(Icons.add_to_queue_rounded, 'Add to queue', _TrackAction.addToQueue),
+              if (PlaylistStore.instance.isFavorite(track))
+                item(Icons.favorite_rounded, 'Remove from favorites', _TrackAction.favorite)
+              else
+                item(Icons.favorite_border_rounded, 'Add to favorites', _TrackAction.favorite),
               item(Icons.playlist_add_rounded, 'Add to playlist…', _TrackAction.addToPlaylist),
               if (onRemoveFromPlaylist != null)
                 item(Icons.playlist_remove_rounded, 'Remove from playlist', _TrackAction.removeFromPlaylist),
+              item(Icons.palette_outlined, 'Change cover', _TrackAction.cover),
               item(Icons.content_cut_rounded, 'Cut', _TrackAction.cut),
               item(Icons.share_rounded, 'Share', _TrackAction.share),
               item(Icons.delete_outline_rounded, 'Delete file', _TrackAction.delete, destructive: true),
@@ -160,10 +179,14 @@ Future<void> showTrackActions(BuildContext context, Track track, {VoidCallback? 
     case _TrackAction.addToQueue:
       await NativeBridge.addToQueue(track);
       showSnack(messenger, 'Added “${track.title}” to the queue');
+    case _TrackAction.favorite:
+      await toggleFavorite(context, track);
     case _TrackAction.addToPlaylist:
       await showAddToPlaylistSheet(context, [track]);
     case _TrackAction.removeFromPlaylist:
       onRemoveFromPlaylist!();
+    case _TrackAction.cover:
+      await showSongCoverPicker(context, track);
     case _TrackAction.cut:
       await openEditor(context, track.uri);
     case _TrackAction.share:

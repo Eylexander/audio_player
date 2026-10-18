@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import 'native_bridge.dart';
@@ -23,6 +25,10 @@ class Settings extends ChangeNotifier {
   /// The user was already offered "Media management" before a move ([offerManageMedia]).
   bool offeredManageMedia = false;
 
+  /// Generated covers the user picked for songs, by uri ("waves:1234", see [CoverDesign]).
+  /// Only shown in this app: the files are left alone.
+  Map<String, String> songCovers = {};
+
   /// Called before the first frame, so a saved dark theme doesn't start out light.
   Future<void> load() async {
     try {
@@ -31,6 +37,7 @@ class Settings extends ChangeNotifier {
       pureBlack = prefs['pureBlack'] == 'true';
       playlistGrid = prefs['playlistView'] != 'list';
       offeredManageMedia = prefs['offeredManageMedia'] == 'true';
+      songCovers = Map<String, String>.from(jsonDecode(prefs['songCovers'] ?? '{}') as Map);
     } catch (_) {
       // Keep the defaults.
     }
@@ -59,6 +66,13 @@ class Settings extends ChangeNotifier {
     if (offeredManageMedia) return;
     offeredManageMedia = true;
     _save('offeredManageMedia', 'true');
+  }
+
+  /// [cover] null goes back to the song's own art.
+  void setSongCover(String uri, String? cover) {
+    if (songCovers[uri] == cover) return;
+    cover == null ? songCovers.remove(uri) : songCovers[uri] = cover;
+    _save('songCovers', jsonEncode(songCovers));
   }
 
   void _save(String key, String value) {

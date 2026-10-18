@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../artwork.dart';
+import '../settings.dart';
 import '../theme.dart';
+import '../ui/generated_cover.dart';
 
 /// Themes taken from a track's cover art, or from the hue of its generated cover when it has
 /// none. Used by the player and the playlist page so they take on the colors of their music.
@@ -13,6 +15,8 @@ abstract final class TrackColors {
   static const _maxEntries = 60;
 
   static Future<ThemeData> themeFor(String uri, ThemeData base) {
+    final picked = CoverDesign.decode(Settings.instance.songCovers[uri]);
+    if (picked != null) uri = '$generated${picked.seed}';
     final black = base.brightness == Brightness.dark && base.colorScheme.surface == Colors.black;
     final key = '$uri|${base.brightness.name}|$black';
     final cached = _cache.remove(key);
@@ -55,6 +59,18 @@ class TrackThemed extends StatefulWidget {
 class _TrackThemedState extends State<TrackThemed> {
   ThemeData? _theme;
   Object? _request;
+
+  @override
+  void initState() {
+    super.initState();
+    Settings.instance.addListener(_resolve); // A song's cover can be changed while it's shown.
+  }
+
+  @override
+  void dispose() {
+    Settings.instance.removeListener(_resolve);
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {

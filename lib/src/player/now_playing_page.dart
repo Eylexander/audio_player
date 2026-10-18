@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../artwork.dart';
 import '../cutter/editor_page.dart';
 import '../native_bridge.dart';
+import '../playlists/playlist_store.dart';
 import '../playlists/playlists_ui.dart';
 import '../ui/playing_bars.dart';
 import 'player_controller.dart';
@@ -156,6 +157,20 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                                 ],
                               ),
                             ),
+                            if (uri != null)
+                              ListenableBuilder(
+                                listenable: PlaylistStore.instance,
+                                builder: (context, _) {
+                                  final track = Track(uri: uri, title: s.title ?? '');
+                                  final favorite = PlaylistStore.instance.isFavorite(track);
+                                  return IconButton(
+                                    tooltip: favorite ? 'Remove from favorites' : 'Add to favorites',
+                                    onPressed: () => toggleFavorite(context, track),
+                                    icon: Icon(favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded),
+                                    color: favorite ? colors.primary : null,
+                                  );
+                                },
+                              ),
                             if (uri != null)
                               IconButton.filledTonal(
                                 tooltip: 'Add to playlist',

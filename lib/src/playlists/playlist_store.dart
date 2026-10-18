@@ -190,6 +190,42 @@ class PlaylistStore extends ChangeNotifier {
     return (added: added, moved: playlist.moveSongs ? fillFolder(playlist, move: true, only: newUris.toSet()) : null);
   }
 
+  static const favoritesId = 'favorites';
+
+  /// An ordinary playlist with a known id, created first in the list by the first heart. It can be
+  /// renamed or deleted like any other; the next heart makes a new one.
+  Playlist? get favorites => playlists?.where((p) => p.id == favoritesId).firstOrNull;
+
+  int _favoriteIndex(Track t) =>
+      favorites?.entries.indexWhere(
+        (e) => e.uri == t.uri || (t.displayName.isNotEmpty && e.displayName == t.displayName && e.sizeBytes == t.sizeBytes),
+      ) ??
+      -1;
+
+  bool isFavorite(Track t) => _favoriteIndex(_libraryTrack(t)) >= 0;
+
+  /// Adds [track] to the favorites, or removes it. Returns what was added, or null when removed.
+  AddResult? toggleFavorite(Track track) {
+    final t = _libraryTrack(track);
+    final index = _favoriteIndex(t);
+    if (index >= 0) {
+      removeEntry(favorites!, index);
+      return null;
+    }
+    var playlist = favorites;
+    if (playlist == null) {
+      playlist = Playlist(id: favoritesId, name: 'Favorites', entries: [], cover: 'rings:$favoritesId');
+      playlists!.insert(0, playlist);
+    }
+    return addTracks(playlist, [t]);
+  }
+
+  /// The library's copy of [track], which has the file name and size (the player's doesn't).
+  Track _libraryTrack(Track track) {
+    _index(LibraryController.instance.tracks ?? const []);
+    return _byUri[track.uri] ?? track;
+  }
+
   void removeEntry(Playlist playlist, int entryIndex) {
     final entry = playlist.entries[entryIndex];
     final folder = playlist.folder;
