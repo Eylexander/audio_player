@@ -22,17 +22,34 @@ class MiniPlayer extends StatelessWidget {
       listenable: player,
       builder: (context, _) {
         final s = player.state;
-        if (!s.hasItem) {
-          // Still reserve the system bar's height, so pages can scroll their end clear of it.
-          return safeArea ? const SafeArea(top: false, child: SizedBox(width: double.infinity)) : const SizedBox.shrink();
-        }
-        return SafeArea(
-          top: false,
-          bottom: safeArea,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-            child: TrackThemed(uri: s.uri, child: _MiniPlayerCard(state: s)),
-          ),
+        final Widget child = s.hasItem
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                child: TrackThemed(uri: s.uri, child: _MiniPlayerCard(state: s)),
+              )
+            : const SizedBox(width: double.infinity);
+        if (!safeArea) return child;
+        // The list scrolls behind: fade it out, or its text runs into the system's buttons. The
+        // system bar's height is reserved even without a song, so pages can scroll clear of it.
+        final surface = Theme.of(context).colorScheme.surface;
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [surface.withValues(alpha: 0), surface],
+                      stops: const [0, 0.65],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            SafeArea(top: false, child: child),
+          ],
         );
       },
     );
@@ -54,7 +71,6 @@ class _MiniPlayerCard extends StatelessWidget {
     final progress = duration > 0 ? (s.positionMs / duration).clamp(0.0, 1.0) : 0.0;
     final foreground = colors.onPrimaryContainer;
 
-    final hasNext = s.index < s.count - 1 || s.repeat != RepeatMode.off;
     return GestureDetector(
       onVerticalDragEnd: (d) {
         if ((d.primaryVelocity ?? 0) < -300) openNowPlaying(context);
@@ -76,7 +92,7 @@ class _MiniPlayerCard extends StatelessWidget {
                   child: SwipeToSkip(
                     uri: s.uri,
                     index: s.index,
-                    hasNext: hasNext,
+                    hasNext: s.hasNext,
                     child: Row(
                       children: [
                         Hero(tag: 'now-playing-art', child: Artwork(uri: s.uri, size: 48, radius: 14)),
@@ -92,12 +108,13 @@ class _MiniPlayerCard extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.titleSmall?.copyWith(color: foreground),
                               ),
-                              Text(
-                                s.artist ?? 'Unknown artist',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(color: foreground.withValues(alpha: 0.75)),
-                              ),
+                              if (s.artist ?? s.source?.name case final String byline)
+                                Text(
+                                  byline,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(color: foreground.withValues(alpha: 0.75)),
+                                ),
                             ],
                           ),
                         ),
@@ -132,7 +149,7 @@ class _MiniPlayerCard extends StatelessWidget {
                 IconButton(
                   tooltip: 'Next',
                   color: foreground,
-                  onPressed: hasNext ? player.next : null,
+                  onPressed: s.hasNext ? player.next : null,
                   icon: const Icon(Icons.skip_next_rounded),
                 ),
               ],

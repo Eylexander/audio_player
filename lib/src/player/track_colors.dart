@@ -40,7 +40,10 @@ abstract final class TrackColors {
     final seed = uri.startsWith(generated) ? uri.substring(generated.length) : uri;
     scheme ??= ColorScheme.fromSeed(seedColor: covers.pick(stableHash(seed)).$1, brightness: brightness);
     if (black) scheme = AppTheme.blacken(scheme);
-    return AppTheme.build(scheme, covers: covers);
+    final theme = AppTheme.build(scheme, covers: covers);
+    // Theme.of() returns themes with the text sizes merged in, and TrackThemed fades between one of
+    // those and this one. Text styles only blend when both have it.
+    return ThemeData.localize(theme, theme.typography.englishLike);
   }
 }
 

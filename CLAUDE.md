@@ -18,13 +18,17 @@ Fossify apps (Fossify Music Player in particular) but wanted more features. It d
 
 ## Commands
 
-The shell is Git Bash on Windows. JDK: `~/.jdks/jbr-21.0.9` (Android Studio's JBR isn't installed). Flutter
-3.32.7 is in `~/SDKs/flutter`; Android SDK is in `%LOCALAPPDATA%/Android/Sdk`.
+The shell is Git Bash on Windows. `source ~/SDKs/env.sh` puts Flutter and the JDK (`~/SDKs/jdk-21`) on the path; the
+Android SDK is in `%LOCALAPPDATA%/Android/Sdk`.
+
+**Build with Flutter 3.32.7, like CI** (checked 2026-12-22). `~/SDKs` has 3.47.7, which can't build this project
+(its Gradle plugin wants a newer Android setup) and rewrites `android/gradle.properties` and `pubspec.lock` when it
+tries: restore both with `git checkout` if that happens. Put a 3.32.7 checkout first on the path instead.
 
 ```sh
-export JAVA_HOME=~/.jdks/jbr-21.0.9
+source ~/SDKs/env.sh              # then put Flutter 3.32.7 first on the PATH
 flutter analyze
-flutter test                      # test/formatting_test.dart
+flutter test                      # formatting, song search, playlist store, theme switch
 flutter build apk --debug         # build/app/outputs/flutter-apk/app-debug.apk
 flutter build apk --release --split-per-abi   # one APK per ABI; the phone needs app-arm64-v8a-release.apk (~18 MB)
 ```
@@ -61,26 +65,27 @@ adb lives at `$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe`.
 - Two platform channels, both implemented in `MediaBridge.kt`:
   - `audio_cutter/media` (methods). The `player*` methods are delegated to `PlayerBridge.kt`.
   - `audio_cutter/events`: maps with a `type` field: `incoming`, `player`, `waveform`, `waveformDone`, `cutProgress`,
-    `preview`, `previewEnded`. They are parsed in `lib/src/native_bridge.dart` (`NativeEvent`).
+    `preview`, `previewEnded`, `playerError`. They are parsed in `lib/src/native_bridge.dart` (`NativeEvent`).
 
 | Path | Role |
 | --- | --- |
 | `lib/main.dart` | Loads settings before the first frame, builds light/dark/black themes from the accent color |
 | `lib/src/theme.dart` | `AppTheme.build(scheme)` (every color comes from the scheme), `blacken`, `CoverPalette`, `stableHash` |
 | `lib/src/settings.dart` | `Settings` (theme mode, pure black, playlist grid/list; saved natively) and the settings sheet |
-| `lib/src/app_shell.dart` | NavigationBar (Playlists, Folders, Cutter), mini player above it, `homeActions`, files from other apps |
-| `lib/src/search_page.dart` | Search across playlists, folders and songs |
+| `lib/src/app_shell.dart` | NavigationBar (Playlists, Folders, Cutter), mini player above it, `SearchPill`/`searchAction`/`settingsAction`, files from other apps, snack for unplayable songs |
+| `lib/src/search_page.dart` | Search across playlists, folders and songs, or inside one playlist; "Recently added" while empty |
 | `lib/src/ui/` | `GeneratedCover`, `PlayingBars`, `HeaderScrollView` (big title page), `EmptyState`, `SectionLabel`, `FormatBadge` |
 | `lib/src/native_bridge.dart` | All channel calls and models (`Track`, `PlayerState`, `MediaInfo`…) |
 | `lib/src/playlists/playlist_store.dart` | Playlists model, persistence, matching entries to library tracks, M3U import |
 | `lib/src/playlists/` (UI) | `playlists_tab.dart` (cover grid or list), `playlist_page.dart` (page, reorder, song picker), `playlists_ui.dart` (dialogs, sheets, mosaic cover) |
-| `lib/src/library/` | `LibraryController` (MediaStore tracks plus folder grouping), Folders tab and page, `TrackTile` + action sheet |
-| `lib/src/player/` | `PlayerController`, `MiniPlayer`, `NowPlayingPage`, `TrackColors`/`TrackThemed`, `TrackWaveforms` + `WaveformSeekBar` |
+| `lib/src/library/` | `LibraryController` (MediaStore tracks plus folder grouping), Folders tab and page, `TrackTile` + action sheet, `SelectionBar`, `track_search.dart` (accent-blind search, `TrackSort`) |
+| `lib/src/player/` | `PlayerController`, `MiniPlayer`, `NowPlayingPage`, `TrackColors`/`TrackThemed`, `TrackWaveforms` + `WaveformSeekBar`, `queue_sheet.dart`, `sleep_timer.dart` |
 | `lib/src/cutter/` | Cutter tab, editor (waveform with bracket handles, typed times, preview, save), `EditorController` |
 | `lib/src/artwork.dart` | Cover art via `ContentResolver.loadThumbnail`, LRU-cached **per file** in Dart; generated cover when none |
 | `MediaBridge.kt` | Channel handler: picker, permissions, library, playlist file I/O, prefs, probe, waveform, cut, preview player |
 | `PlayerBridge.kt` | `MediaController` to `PlaybackService`. Emits player state on change, plus every 250 ms while playing |
-| `PlaybackService.kt` | `MediaSessionService` + ExoPlayer (audio focus, becoming-noisy, wake lock) |
+| `PlaybackService.kt` | `MediaSessionService` + ExoPlayer (audio focus, becoming-noisy, wake lock), saves/restores the queue, sleep timer, skips unplayable songs |
+| `QueueItems.kt` | `QueueItems` (channel map ↔ `MediaItem`, with its order and source in the extras), `QueueStore` (queue on disk) |
 | `media/AudioCutter.kt` | Quality-preserving cutter (see below) |
 | `media/WaveformExtractor.kt` | Decodes audio into 1000 RMS buckets, pushed progressively |
 | `media/MediaProbe.kt` | Name, size, duration, track types, audio codec |
@@ -111,6 +116,25 @@ adb lives at `$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe`.
 - Theme setting: Flutter `ThemeMode`, plus `UiModeManager.setApplicationNightMode` on Android 12+ so the splash
   screen and window background match (no white flash). Settings are SharedPreferences strings (`getPrefs`/`setPref`).
 - Song menus are bottom sheets (`showTrackActions`, `showPlaylistActions`), not popup menus.
+
+## Playing: queue, shuffle, sleep timer
+
+- **Shuffle really reorders the queue** (`PlayerBridge.setShuffle`), so the queue sheet always shows what comes next
+  and "Play next" is really next. The player goes through its items in order (`UnshuffledShuffleOrder`);
+  `shuffleModeEnabled` is only a flag. Each item has an `order` (a double) in its extras: turning shuffle off sorts by
+  it, and items inserted or moved get a value between their neighbors.
+- Tapping a song keeps the current shuffle mode; the Play button plays in order; Shuffle shuffles.
+- Every queued song carries its `PlaySource` (`playlist:<id>`, `folder:<path>`, `search:<q>`, `recent`, `cuts`). It's
+  the "Playing from" line, and turns that playlist's Play button into Pause/Resume. As Resume wouldn't pick up new
+  songs, `PlaylistStore.addTracks` also queues them when that playlist is the one playing.
+- The queue is saved in `filesDir/queue.json` and the position in the `playback` prefs, every 5 s and on changes. It's
+  restored paused when the service starts.
+- Sleep timer: minutes (6 s fade out) or end of song (`pauseAtEndOfMediaItems`), then the next song is cued.
+- A missing file is skipped in the direction the user was going, with a snack. Two settings matter for local files:
+  no load retries (the default policy waits 3 s), and **no minimum buffer to start**. With ExoPlayer's default of
+  1–2 s, playing from the last second of a song hangs in "buffering" when the next file is missing.
+- Gestures on songs: swipe right adds to the queue, long-press selects in folders and reorders in playlists.
+  Removing and sorting in playlists can be undone (`showSnack(…, onUndo:)`).
 
 ## Cutting rules (`AudioCutter.kt`)
 
@@ -153,6 +177,11 @@ These rules come from the user's "always best quality" requirement:
 - Sharing a MediaStore uri made receiving apps name the file after the uri's last segment (a number). `shareFile`
   now copies it to `cache/shared/<real name>` and shares that through a `FileProvider`, and excludes the app
   itself from the chooser.
+- Ink (ripples, the selected tint) is painted on the nearest `Material`. Over a page's color glow, wrap the list in a
+  transparent `Material`, or the glow hides it.
+- A theme from `AppTheme.build` can't be animated to or from one returned by `Theme.of(context)`: their text styles
+  differ in `inherit`, which fails an assertion (debug only) when the system switches to dark mode. `TrackColors`
+  returns them through `ThemeData.localize`. Covered by `test/theme_switch_test.dart`.
 - A Scaffold's `bottomNavigationBar` is **not** lifted above the keyboard. Screens with a search field and a bottom
   button (the song picker) pad the bar by `MediaQuery.viewInsetsOf(context).bottom`.
 
@@ -267,7 +296,7 @@ the new launcher icon on a real launcher with themed icons, sharing into a speci
 
 ## Possible next steps
 
-Export playlists to M3U, sleep timer, equalizer, sort options for lists, and a better app name ("Audio Cutter" now
+Export playlists to M3U, an equalizer, and a better app name ("Audio Cutter" now
 undersells the player).
 
 ## Redesign (2026-10-07)
@@ -276,3 +305,13 @@ Verified on the emulator: light, dark and pure black; Playlists grid; playlist p
 generated covers; mini player; now playing with the real waveform being drawn; Cutter tab with format badges;
 settings sheet. Not yet checked after the redesign: the song picker, search, playlist reordering, the editor's
 new handles, the Folders tab and the release build.
+
+## UX upgrade (2026-12-22)
+
+Verified on the API 36 emulator (debug build): queue sheet (jump, drag, remove), shuffle on and off, play next, add to
+queue, restore after a force-stop, undo, search, sorting, selection, adding songs to the playlist being played,
+reordering, both sleep timers, missing songs (next, previous, from the end of a song), light, dark, pure black,
+landscape, 150% text on the player and the Playlists tab, the media notification. The arm64 release build compiles.
+
+Not checked: a real phone, the release build running, the lock screen, headset buttons, cover art in the
+notification, the editor and saving a cut after this change, TalkBack.

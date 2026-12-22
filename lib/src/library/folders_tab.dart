@@ -5,7 +5,7 @@ import '../formatting.dart';
 import '../native_bridge.dart';
 import '../player/mini_player.dart';
 import '../player/player_controller.dart';
-import '../playlists/playlists_ui.dart';
+import '../settings.dart';
 import '../theme.dart';
 import '../ui/common.dart';
 import '../ui/header_scroll_view.dart';
@@ -65,8 +65,10 @@ class FoldersTab extends StatelessWidget {
             subtitle: tracks == null || tracks.isEmpty
                 ? null
                 : '${folders.length} ${folders.length == 1 ? 'folder' : 'folders'} · ${songCount(tracks.length)}',
-            actions: homeActions(context),
+            actions: [settingsAction(context)],
+            collapsedActions: [searchAction(context)],
             slivers: [
+              if (tracks != null && tracks.isNotEmpty) const SliverToBoxAdapter(child: SearchPill()),
               if (library.hasPermission == false)
                 const SliverFillRemaining(hasScrollBody: false, child: PermissionNeeded())
               else if (tracks == null)
@@ -117,7 +119,10 @@ class FolderTile extends StatelessWidget {
       ),
       trailing: IconButton(
         tooltip: 'Play folder',
-        onPressed: () => PlayerController.instance.playAll(folder.tracks),
+        onPressed: () => PlayerController.instance.playAll(
+          Settings.instance.folderSort.apply(folder.tracks),
+          source: folder.source,
+        ),
         icon: const Icon(Icons.play_arrow_rounded),
       ),
       onTap: () => openFolder(context, folder.path),
@@ -126,7 +131,10 @@ class FolderTile extends StatelessWidget {
 }
 
 void openFolder(BuildContext context, String path) {
-  Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => FolderPage(path: path)));
+  Navigator.of(context).push(MaterialPageRoute<void>(
+    settings: RouteSettings(name: PlaySource.folder(path, '').id),
+    builder: (_) => FolderPage(path: path),
+  ));
 }
 
 /// The songs of one folder. Looked up again on every library change, so deleted files go away.
@@ -150,10 +158,11 @@ class _FolderPageState extends State<FolderPage> {
     final library = LibraryController.instance;
     final path = widget.path;
     return ListenableBuilder(
-      listenable: library,
+      listenable: Listenable.merge([library, Settings.instance]),
       builder: (context, _) {
         final folder = library.folder(path);
-        final tracks = folder?.tracks ?? const <Track>[];
+        final sort = Settings.instance.folderSort;
+        final tracks = sort.apply(folder?.tracks ?? const []);
         final name = folder?.name ?? (path.isEmpty ? '/' : path.split('/').last);
         // In folder order. Deleted files drop out on their own.
         final selected = tracks.where((t) => _selected.contains(t.uri)).toList();
@@ -184,7 +193,15 @@ class _FolderPageState extends State<FolderPage> {
                     onPressed: () => setState(_selected.clear),
                     icon: const Icon(Icons.close_rounded),
                   ),
-                ],
+                ] else if (tracks.length > 1)
+                  IconButton(
+                    tooltip: 'Sort: ${sort.label}',
+                    onPressed: () async {
+                      final picked = await showSortSheet(context, title: 'Sort songs by', current: sort);
+                      if (picked != null) Settings.instance.setFolderSort(picked);
+                    },
+                    icon: const Icon(Icons.sort_rounded),
+                  ),
               ],
               slivers: [
                 if (tracks.isEmpty)
@@ -195,7 +212,7 @@ class _FolderPageState extends State<FolderPage> {
                 else ...[
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    sliver: SliverToBoxAdapter(child: PlayShuffleButtons(tracks: tracks)),
+                    sliver: SliverToBoxAdapter(child: PlayShuffleButtons(tracks: tracks, source: folder!.source)),
                   ),
                   SliverList.builder(
                     itemCount: tracks.length,
@@ -204,36 +221,18 @@ class _FolderPageState extends State<FolderPage> {
                       selected: selecting ? _selected.contains(tracks[i].uri) : null,
                       onTap: selecting
                           ? () => _toggle(tracks[i])
-                          : () => PlayerController.instance.playAll(tracks, index: i),
+                          : () => PlayerController.instance.playFrom(tracks, i, source: folder.source),
                       onLongPress: () => _toggle(tracks[i]),
                     ),
                   ),
                 ],
               ],
             ),
-            bottomNavigationBar: selecting ? _addBar(selected) : const MiniPlayer(),
+            bottomNavigationBar:
+                selecting ? SelectionBar(tracks: selected, onDone: () => setState(_selected.clear)) : const MiniPlayer(),
           ),
         );
       },
     );
   }
-
-  Widget _addBar(List<Track> selected) => Material(
-        color: Theme.of(context).colorScheme.surfaceContainer,
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-            child: FilledButton.icon(
-              onPressed: selected.isEmpty
-                  ? null
-                  : () async {
-                      if (await showAddToPlaylistSheet(context, selected) && mounted) setState(_selected.clear);
-                    },
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-              icon: const Icon(Icons.playlist_add_rounded),
-              label: Text('Add ${songCount(selected.length)} to playlist'),
-            ),
-          ),
-        ),
-      );
 }

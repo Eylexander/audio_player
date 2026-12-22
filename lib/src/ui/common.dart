@@ -3,9 +3,19 @@ import 'package:flutter/material.dart';
 /// Shows a snack bar once the current frame is over. Snack bars that follow an `await` can
 /// otherwise land while a closing page's Scaffold is deactivated but not yet disposed (it stays
 /// registered with the messenger until then), and `showSnackBar` throws on it.
-void showSnack(ScaffoldMessengerState messenger, String text) {
+///
+/// A new message replaces the one on screen: a queue of outdated ones would hide the player.
+/// [onUndo] adds an Undo button.
+void showSnack(ScaffoldMessengerState messenger, String text, {VoidCallback? onUndo}) {
   WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (messenger.mounted) messenger.showSnackBar(SnackBar(content: Text(text)));
+    if (!messenger.mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(text),
+        duration: Duration(seconds: onUndo == null ? 3 : 5),
+        action: onUndo == null ? null : SnackBarAction(label: 'Undo', onPressed: onUndo),
+      ));
   });
   WidgetsBinding.instance.scheduleFrame();
 }

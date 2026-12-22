@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../native_bridge.dart';
+import 'track_search.dart';
 
 class Folder {
   Folder(this.path, this.tracks);
@@ -11,9 +12,9 @@ class Folder {
   String get name => path.isEmpty ? '/' : path.split('/').last;
 
   int get durationMs => tracks.fold(0, (sum, t) => sum + t.durationMs);
-}
 
-int _compareText(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
+  PlaySource get source => PlaySource.folder(path, name);
+}
 
 /// The device's music (all songs, and the same songs grouped by folder) and the app's own cuts.
 class LibraryController extends ChangeNotifier {
@@ -24,7 +25,7 @@ class LibraryController extends ChangeNotifier {
   /// Null until checked.
   bool? hasPermission;
 
-  /// Null while loading.
+  /// By title. Null while loading.
   List<Track>? tracks;
   List<Track>? savedCuts;
 
@@ -87,7 +88,7 @@ class LibraryController extends ChangeNotifier {
           same.first,
     ];
 
-    tracks = [...all]..sort((a, b) => _compareText(a.title, b.title));
+    tracks = TrackSort.title.apply(all);
 
     final byFolder = <String, List<Track>>{};
     for (final t in all) {
@@ -95,7 +96,7 @@ class LibraryController extends ChangeNotifier {
     }
 
     folders = [
-      for (final entry in byFolder.entries) Folder(entry.key, entry.value..sort((a, b) => _compareText(a.title, b.title))),
-    ]..sort((a, b) => _compareText(a.name, b.name));
+      for (final entry in byFolder.entries) Folder(entry.key, TrackSort.title.apply(entry.value)),
+    ]..sort((a, b) => foldText(a.name).compareTo(foldText(b.name)));
   }
 }

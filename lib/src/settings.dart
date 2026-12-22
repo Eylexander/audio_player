@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'library/track_search.dart';
 import 'native_bridge.dart';
 import 'player/mini_player.dart';
 import 'theme.dart';
@@ -22,6 +23,9 @@ class Settings extends ChangeNotifier {
   /// Playlists as a grid of covers (true) or a list.
   bool playlistGrid = true;
 
+  /// Order of the songs in every folder.
+  TrackSort folderSort = TrackSort.title;
+
   /// The user was already offered "Media management" before a move ([offerManageMedia]).
   bool offeredManageMedia = false;
 
@@ -36,6 +40,7 @@ class Settings extends ChangeNotifier {
       themeMode = ThemeMode.values.asNameMap()[prefs['theme']] ?? ThemeMode.system;
       pureBlack = prefs['pureBlack'] == 'true';
       playlistGrid = prefs['playlistView'] != 'list';
+      folderSort = TrackSort.values.asNameMap()[prefs['folderSort']] ?? TrackSort.title;
       offeredManageMedia = prefs['offeredManageMedia'] == 'true';
       songCovers = Map<String, String>.from(jsonDecode(prefs['songCovers'] ?? '{}') as Map);
     } catch (_) {
@@ -60,6 +65,12 @@ class Settings extends ChangeNotifier {
     if (value == playlistGrid) return;
     playlistGrid = value;
     _save('playlistView', value ? 'grid' : 'list');
+  }
+
+  void setFolderSort(TrackSort value) {
+    if (value == folderSort) return;
+    folderSort = value;
+    _save('folderSort', value.name);
   }
 
   void setOfferedManageMedia() {

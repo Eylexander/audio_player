@@ -107,6 +107,8 @@ abstract final class AppTheme {
     final overlay = (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
       statusBarColor: Colors.transparent,
       systemNavigationBarColor: Colors.transparent,
+      // Both presets are meant for a black bar: here the buttons sit on the page itself.
+      systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
       systemNavigationBarContrastEnforced: false,
     );
     const rounded16 = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)));

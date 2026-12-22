@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+import 'formatting.dart';
+
 /// An audio file from the device's library (or one of the app's cuts).
 class Track {
   const Track({
@@ -48,8 +50,8 @@ class Track {
   /// Relative folder, e.g. "Music/Daft Punk".
   final String folder;
 
-  String get artistOrUnknown => artist ?? 'Unknown artist';
-  String get albumOrUnknown => album ?? 'Unknown album';
+  /// "Artist · 3:25". Downloads often have no artist: only the length then, not "Unknown artist".
+  String get details => [if (artist != null) artist!, if (durationMs > 0) formatShort(durationMs)].join(' · ');
 
   Map<String, Object?> toPlayerMap() => {'uri': uri, 'title': title, 'artist': artist, 'album': album, 'albumId': albumId};
 }
@@ -96,6 +98,32 @@ class Incoming {
   final String uri;
 }
 
+/// Where songs are played from: a playlist, a folder... Shown while they play, and used to tell
+/// which playlist is the one playing.
+class PlaySource {
+  const PlaySource(this.id, this.name);
+
+  PlaySource.playlist(String id, String name) : this('$_playlist$id', name);
+
+  PlaySource.folder(String path, String name) : this('$_folder$path', name);
+
+  static const _playlist = 'playlist:';
+  static const _folder = 'folder:';
+
+  final String id;
+  final String name;
+
+  String? get playlistId => id.startsWith(_playlist) ? id.substring(_playlist.length) : null;
+  String? get folderPath => id.startsWith(_folder) ? id.substring(_folder.length) : null;
+
+  // The name can change (a renamed playlist): it's still the same place.
+  @override
+  bool operator ==(Object other) => other is PlaySource && other.id == id;
+
+  @override
+  int get hashCode => id.hashCode;
+}
+
 class PlayerState {
   const PlayerState({
     this.uri,
@@ -110,7 +138,12 @@ class PlayerState {
     this.positionMs = 0,
     this.durationMs,
     this.shuffle = false,
-    this.repeat = RepeatMode.off,
+    this.repeat = PlayerRepeat.off,
+    this.hasNext = false,
+    this.nextTitle,
+    this.source,
+    this.sleepAt,
+    this.sleepAtTrackEnd = false,
   });
 
   factory PlayerState.fromMap(Map<Object?, Object?> m) => PlayerState(
@@ -126,7 +159,15 @@ class PlayerState {
         positionMs: m['positionMs'] as int? ?? 0,
         durationMs: m['durationMs'] as int?,
         shuffle: m['shuffle'] as bool? ?? false,
-        repeat: RepeatMode.values[(m['repeat'] as int? ?? 0).clamp(0, 2)],
+        repeat: PlayerRepeat.values[(m['repeat'] as int? ?? 0).clamp(0, 2)],
+        hasNext: m['hasNext'] as bool? ?? false,
+        nextTitle: m['nextTitle'] as String?,
+        source: switch ((m['sourceId'], m['sourceName'])) {
+          (final String id, final String name) => PlaySource(id, name),
+          _ => null,
+        },
+        sleepAt: m['sleepAtMs'] == null ? null : DateTime.fromMillisecondsSinceEpoch(m['sleepAtMs'] as int),
+        sleepAtTrackEnd: m['sleepAtTrackEnd'] as bool? ?? false,
       );
 
   final String? uri;
@@ -141,13 +182,35 @@ class PlayerState {
   final int positionMs;
   final int? durationMs;
   final bool shuffle;
-  final RepeatMode repeat;
+  final PlayerRepeat repeat;
+
+  /// Something plays after this song (always true when the queue repeats).
+  final bool hasNext;
+  final String? nextTitle;
+
+  /// Null for songs added to the queue one by one, and for files opened from other apps.
+  final PlaySource? source;
+
+  /// When the sleep timer stops the music.
+  final DateTime? sleepAt;
+  final bool sleepAtTrackEnd;
 
   bool get hasItem => uri != null;
+  bool get sleepTimerOn => sleepAt != null || sleepAtTrackEnd;
+
+  /// The song as a [Track], without what only the library knows (file name, size, folder).
+  Track get track => Track(
+        uri: uri!,
+        title: title ?? '',
+        artist: artist,
+        album: album,
+        albumId: albumId,
+        durationMs: durationMs ?? 0,
+      );
 }
 
 /// Same order as Media3's `Player.REPEAT_MODE_*` constants.
-enum RepeatMode { off, one, all }
+enum PlayerRepeat { off, one, all }
 
 /// Events pushed by the Android side.
 sealed class NativeEvent {
@@ -158,6 +221,7 @@ sealed class NativeEvent {
     return switch (raw['type']) {
       'incoming' => const IncomingEvent(),
       'player' => PlayerEvent(PlayerState.fromMap(raw)),
+      'playerError' => PlayerErrorEvent(raw['title'] as String? ?? ''),
       'waveform' => WaveformEvent(raw['token'] as int, raw['levels'] as Float64List),
       'waveformDone' => WaveformDoneEvent(raw['token'] as int),
       'cutProgress' => CutProgressEvent(raw['progress'] as int),
@@ -176,6 +240,13 @@ class PlayerEvent extends NativeEvent {
   const PlayerEvent(this.state);
 
   final PlayerState state;
+}
+
+/// A song that couldn't be played (deleted, unreadable). The player went on to the next one.
+class PlayerErrorEvent extends NativeEvent {
+  const PlayerErrorEvent(this.title);
+
+  final String title;
 }
 
 class WaveformEvent extends NativeEvent {
@@ -391,10 +462,15 @@ class NativeBridge {
 
   // Music player
 
-  static Future<void> play(List<Track> tracks, {int index = 0, bool shuffle = false}) => _methods.invokeMethod(
-        'playerPlay',
-        {'items': [for (final t in tracks) t.toPlayerMap()], 'index': index, 'shuffle': shuffle},
-      );
+  /// [shuffle] null keeps the current mode. When shuffling, the song at [index] still comes first.
+  static Future<void> play(List<Track> tracks, {int index = 0, bool? shuffle, PlaySource? source}) =>
+      _methods.invokeMethod('playerPlay', {
+        'items': [for (final t in tracks) t.toPlayerMap()],
+        'index': index,
+        'shuffle': shuffle,
+        'sourceId': source?.id,
+        'sourceName': source?.name,
+      });
 
   static Future<void> togglePlay() => _methods.invokeMethod('playerToggle');
 
@@ -408,13 +484,27 @@ class NativeBridge {
 
   static Future<void> setShuffle(bool enabled) => _methods.invokeMethod('playerSetShuffle', {'enabled': enabled});
 
-  static Future<void> setRepeat(RepeatMode mode) => _methods.invokeMethod('playerSetRepeat', {'mode': mode.index});
+  static Future<void> setRepeat(PlayerRepeat mode) => _methods.invokeMethod('playerSetRepeat', {'mode': mode.index});
 
-  static Future<void> playNext(Track track) => _methods.invokeMethod('playerAddNext', {'item': track.toPlayerMap()});
+  /// Adds songs to the queue: right after the current one ([next]), or at the end.
+  static Future<void> enqueue(List<Track> tracks, {bool next = false, PlaySource? source}) =>
+      _methods.invokeMethod('playerEnqueue', {
+        'items': [for (final t in tracks) t.toPlayerMap()],
+        'next': next,
+        'sourceId': source?.id,
+        'sourceName': source?.name,
+      });
 
-  static Future<void> addToQueue(Track track) => _methods.invokeMethod('playerAddToQueue', {'item': track.toPlayerMap()});
-
+  /// The queue in the order it plays, shuffled or not.
   static Future<List<Track>> queue() => _tracks('playerQueue');
+
+  static Future<void> removeFromQueue(int index) => _methods.invokeMethod('playerRemove', {'index': index});
+
+  static Future<void> moveInQueue(int from, int to) => _methods.invokeMethod('playerMove', {'from': from, 'to': to});
+
+  /// Stops the music in [minutes], or at the end of the song. Neither turns the timer off.
+  static Future<void> setSleepTimer({int? minutes, bool trackEnd = false}) =>
+      _methods.invokeMethod('playerSleep', {'minutes': minutes, 'trackEnd': trackEnd});
 
   /// Asks the player to send its current state again.
   static Future<void> refreshPlayer() => _methods.invokeMethod('playerRefresh');

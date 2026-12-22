@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
 import '../formatting.dart';
 import '../library/library_controller.dart';
+import '../library/track_search.dart';
 import '../native_bridge.dart';
+import '../player/player_controller.dart';
 
 /// A song in a playlist. Besides the MediaStore uri, the file name and size are kept so the
 /// song can be found again if the uri changes (file moved, media database rebuilt...).
@@ -56,6 +60,8 @@ class Playlist {
 
   /// The user moved the songs into [folder]: songs added later are moved there too.
   bool moveSongs;
+
+  PlaySource get source => PlaySource.playlist(id, name);
 
   Map<String, Object?> toJson() => {
         'id': id,
@@ -176,18 +182,23 @@ class PlaylistStore extends ChangeNotifier {
   /// already there). When the playlist keeps its songs in its folder, the new ones are moved there.
   AddResult addTracks(Playlist playlist, List<Track> tracks) {
     final present = {for (final e in playlist.entries) ...[e.uri, '${e.displayName}|${e.sizeBytes}']};
-    var added = 0;
-    final newUris = <String>[];
+    final fresh = <Track>[];
     for (final t in tracks) {
       if (present.contains(t.uri) || present.contains('${t.displayName}|${t.sizeBytes}')) continue;
       present.addAll([t.uri, '${t.displayName}|${t.sizeBytes}']);
       playlist.entries.add(PlaylistEntry.fromTrack(t));
-      newUris.add(t.uri);
-      added++;
+      fresh.add(t);
     }
-    if (added == 0) return (added: 0, moved: null);
+    if (fresh.isEmpty) return (added: 0, moved: null);
     _changed();
-    return (added: added, moved: playlist.moveSongs ? fillFolder(playlist, move: true, only: newUris.toSet()) : null);
+    // The playlist being played: its queue gets them too, or they'd be left out until it's restarted.
+    if (PlayerController.instance.state.source == playlist.source) {
+      NativeBridge.enqueue(fresh, source: playlist.source).catchError((_) {});
+    }
+    return (
+      added: fresh.length,
+      moved: playlist.moveSongs ? fillFolder(playlist, move: true, only: {for (final t in fresh) t.uri}) : null,
+    );
   }
 
   static const favoritesId = 'favorites';
@@ -202,14 +213,14 @@ class PlaylistStore extends ChangeNotifier {
       ) ??
       -1;
 
-  bool isFavorite(Track t) => _favoriteIndex(_libraryTrack(t)) >= 0;
+  bool isFavorite(Track t) => _favoriteIndex(libraryTrack(t)) >= 0;
 
   /// Adds [track] to the favorites, or removes it. Returns what was added, or null when removed.
   AddResult? toggleFavorite(Track track) {
-    final t = _libraryTrack(track);
+    final t = libraryTrack(track);
     final index = _favoriteIndex(t);
     if (index >= 0) {
-      removeEntry(favorites!, index);
+      removeEntries(favorites!, [index]);
       return null;
     }
     var playlist = favorites;
@@ -221,25 +232,82 @@ class PlaylistStore extends ChangeNotifier {
   }
 
   /// The library's copy of [track], which has the file name and size (the player's doesn't).
-  Track _libraryTrack(Track track) {
+  Track libraryTrack(Track track) {
     _index(LibraryController.instance.tracks ?? const []);
     return _byUri[track.uri] ?? track;
   }
 
-  void removeEntry(Playlist playlist, int entryIndex) {
-    final entry = playlist.entries[entryIndex];
-    final folder = playlist.folder;
-    // Its copy goes too, but only while the original is still there: the copy may be all that's left.
-    if (folder != null) {
-      _index(LibraryController.instance.tracks ?? const []);
-      final original = _byUri[entry.uri];
-      if (original != null && original.folder != folder) {
-        _copying = _copying
-            .then((_) => NativeBridge.deleteFromFolder(folder, entry.displayName))
-            .then(_reloadLibrary, onError: (_) {});
-      }
+  /// Removes songs from the playlist (not from the device). The returned function puts them back.
+  VoidCallback removeEntries(Playlist playlist, Iterable<int> entryIndexes) {
+    final indexes = entryIndexes.toList()..sort();
+    final removed = [for (final i in indexes) (i, playlist.entries[i])];
+    for (final i in indexes.reversed) {
+      playlist.entries.removeAt(i);
     }
-    playlist.entries.removeAt(entryIndex);
+    _changed();
+    if (playlist.folder != null) {
+      // Leaves time to undo.
+      Timer(const Duration(seconds: 8), () => _deleteCopies(playlist, [for (final (_, entry) in removed) entry]));
+    }
+    return () {
+      final present = {for (final e in playlist.entries) e.uri};
+      for (final (i, entry) in removed) {
+        if (present.contains(entry.uri)) continue;
+        playlist.entries.insert(math.min(i, playlist.entries.length), entry);
+      }
+      _changed();
+    };
+  }
+
+  /// Deletes the folder copies of songs removed from the playlist, but only while the original is
+  /// still there: the copy may be all that's left.
+  void _deleteCopies(Playlist playlist, List<PlaylistEntry> removed) {
+    final folder = playlist.folder;
+    if (folder == null) return;
+    _index(LibraryController.instance.tracks ?? const []);
+    final present = {for (final e in playlist.entries) '${e.displayName}|${e.sizeBytes}'};
+    for (final entry in removed) {
+      final original = _byUri[entry.uri];
+      if (original == null || original.folder == folder || present.contains('${entry.displayName}|${entry.sizeBytes}')) {
+        continue;
+      }
+      _copying = _copying
+          .then((_) => NativeBridge.deleteFromFolder(folder, entry.displayName))
+          .then(_reloadLibrary, onError: (_) {});
+    }
+  }
+
+  /// Puts the songs in a new order, for good. Missing ones go last. The returned function goes back
+  /// to the previous order.
+  VoidCallback sort(Playlist playlist, TrackSort by) {
+    final resolved = resolve(playlist);
+    final before = [...playlist.entries];
+    final found = [for (final (i, t) in resolved.tracks.indexed) (t, before[resolved.entryIndexes[i]])]
+      ..sort((a, b) => by.compare(a.$1, b.$1));
+    final here = resolved.entryIndexes.toSet();
+    playlist.entries
+      ..clear()
+      ..addAll([for (final (_, e) in found) e, for (final (i, e) in before.indexed) if (!here.contains(i)) e]);
+    _changed();
+    return () {
+      final place = {for (final (i, e) in before.indexed) e.uri: i};
+      final entries = playlist.entries.toList();
+      playlist.entries
+        ..clear()
+        ..addAll([
+          ...entries.where((e) => place.containsKey(e.uri)).toList()
+            ..sort((a, b) => place[a.uri]!.compareTo(place[b.uri]!)),
+          ...entries.where((e) => !place.containsKey(e.uri)),
+        ]);
+      _changed();
+    };
+  }
+
+  /// Shows [playlist] first in the Playlists tab.
+  void moveToTop(Playlist playlist) {
+    playlists!
+      ..remove(playlist)
+      ..insert(0, playlist);
     _changed();
   }
 

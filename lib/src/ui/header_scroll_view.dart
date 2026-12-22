@@ -12,9 +12,11 @@ class HeaderScrollView extends StatefulWidget {
     this.subtitle,
     this.header,
     this.actions = const [],
+    this.collapsedActions = const [],
     required this.slivers,
     this.transparentAppBar = false,
     this.collapseOffset = 56,
+    this.alwaysShowTitle = false,
   });
 
   final String title;
@@ -23,6 +25,9 @@ class HeaderScrollView extends StatefulWidget {
   /// Replaces the big title and [subtitle].
   final Widget? header;
   final List<Widget> actions;
+
+  /// Shown before [actions] once the header has scrolled away, for what the header offered.
+  final List<Widget> collapsedActions;
   final List<Widget> slivers;
 
   /// Lets a background drawn behind the page show through until content scrolls under the bar.
@@ -30,6 +35,9 @@ class HeaderScrollView extends StatefulWidget {
 
   /// How far to scroll before the title shows in the app bar.
   final double collapseOffset;
+
+  /// Shows the title in the app bar without scrolling, e.g. the number of selected songs.
+  final bool alwaysShowTitle;
 
   @override
   State<HeaderScrollView> createState() => _HeaderScrollViewState();
@@ -68,11 +76,11 @@ class _HeaderScrollViewState extends State<HeaderScrollView> {
             (states) => states.contains(WidgetState.scrolledUnder) ? colors.surfaceContainer : resting,
           ),
           title: AnimatedOpacity(
-            opacity: _collapsed ? 1 : 0,
+            opacity: _collapsed || widget.alwaysShowTitle ? 1 : 0,
             duration: const Duration(milliseconds: 160),
             child: Text(widget.title),
           ),
-          actions: [...widget.actions, const SizedBox(width: 4)],
+          actions: [if (_collapsed) ...widget.collapsedActions, ...widget.actions, const SizedBox(width: 4)],
         ),
         SliverToBoxAdapter(
           child: widget.header ??

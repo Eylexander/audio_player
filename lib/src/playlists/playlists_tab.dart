@@ -42,6 +42,35 @@ class PlaylistsTab extends StatelessWidget {
     }
   }
 
+  Future<void> _add(BuildContext context) async {
+    final create = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              leading: const Icon(Icons.add_rounded),
+              title: const Text('New playlist'),
+              onTap: () => Navigator.pop(sheet, true),
+            ),
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              leading: const Icon(Icons.file_open_outlined),
+              title: const Text('Import a playlist file'),
+              subtitle: const Text('.m3u, exported from another player'),
+              onTap: () => Navigator.pop(sheet, false),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (create == null || !context.mounted) return;
+    await (create ? _create(context) : _import(context));
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = PlaylistStore.instance;
@@ -56,47 +85,45 @@ class PlaylistsTab extends StatelessWidget {
           subtitle: playlists == null || playlists.isEmpty
               ? null
               : '${playlists.length} ${playlists.length == 1 ? 'playlist' : 'playlists'} · ${songCount(songs)}',
+          collapsedActions: [searchAction(context)],
           actions: [
+            if (playlists != null && !noAccess)
+              IconButton(
+                tooltip: 'New playlist',
+                onPressed: () => _add(context),
+                icon: const Icon(Icons.add_rounded),
+              ),
             IconButton(
               tooltip: Settings.instance.playlistGrid ? 'Show as a list' : 'Show as covers',
               onPressed: () => Settings.instance.setPlaylistGrid(!Settings.instance.playlistGrid),
               icon: Icon(Settings.instance.playlistGrid ? Icons.view_list_rounded : Icons.grid_view_rounded),
             ),
-            ...homeActions(context),
+            settingsAction(context),
           ],
           slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              sliver: SliverToBoxAdapter(
-                child: Row(
-                  children: [
-                    FilledButton.icon(
-                      onPressed: () => _create(context),
-                      icon: const Icon(Icons.add_rounded),
-                      label: const Text('New playlist'),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      onPressed: noAccess ? null : () => _import(context),
-                      icon: const Icon(Icons.file_open_outlined),
-                      label: const Text('Import .m3u'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            if (!noAccess) const SliverToBoxAdapter(child: SearchPill()),
             if (playlists == null)
               const SliverFillRemaining(hasScrollBody: false, child: Center(child: CircularProgressIndicator()))
             else if (noAccess)
               const SliverFillRemaining(hasScrollBody: false, child: PermissionNeeded())
             else if (playlists.isEmpty)
-              const SliverFillRemaining(
+              SliverFillRemaining(
                 hasScrollBody: false,
                 child: EmptyState(
                   icon: Icons.queue_music_rounded,
                   title: 'No playlists yet',
-                  message: 'Create one and add songs to it, or import an .m3u playlist exported from another '
-                      'player. Any song’s menu can also add it to a playlist.',
+                  message: 'Create one and pick its songs, or bring one over from another player.',
+                  action: Column(
+                    children: [
+                      FilledButton.icon(
+                        onPressed: () => _create(context),
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('New playlist'),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(onPressed: () => _import(context), child: const Text('Import a playlist file (.m3u)')),
+                    ],
+                  ),
                 ),
               )
             else if (Settings.instance.playlistGrid)
@@ -182,11 +209,7 @@ class _PlaylistCard extends StatelessWidget {
                             shape: BoxShape.circle,
                             boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.25), blurRadius: 10, offset: const Offset(0, 3))],
                           ),
-                          child: IconButton.filled(
-                            tooltip: 'Play ${playlist.name}',
-                            onPressed: () => PlayerController.instance.playAll(resolved.tracks),
-                            icon: const Icon(Icons.play_arrow_rounded),
-                          ),
+                          child: _CardPlayButton(playlist: playlist, tracks: resolved.tracks),
                         ),
                       ),
                   ],
@@ -210,6 +233,31 @@ class _PlaylistCard extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Plays the playlist, or pauses it while it's the one playing.
+class _CardPlayButton extends StatelessWidget {
+  const _CardPlayButton({required this.playlist, required this.tracks});
+
+  final Playlist playlist;
+  final List<Track> tracks;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = PlayerController.instance;
+    return ListenableBuilder(
+      listenable: Listenable.merge([player.source, player.isPlaying]),
+      builder: (context, _) {
+        final here = player.source.value == playlist.source;
+        final pause = here && player.isPlaying.value;
+        return IconButton.filled(
+          tooltip: '${pause ? 'Pause' : 'Play'} ${playlist.name}',
+          onPressed: here ? player.togglePlay : () => player.playAll(tracks, source: playlist.source),
+          icon: Icon(pause ? Icons.pause_rounded : Icons.play_arrow_rounded),
+        );
+      },
     );
   }
 }

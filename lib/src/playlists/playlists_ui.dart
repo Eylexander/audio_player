@@ -260,7 +260,7 @@ class PlaylistCover extends StatelessWidget {
   }
 }
 
-enum _PlaylistAction { play, shuffle, rename, cover, delete }
+enum _PlaylistAction { play, shuffle, queue, top, rename, cover, delete }
 
 /// Bottom sheet with the actions on a whole playlist.
 Future<void> showPlaylistActions(BuildContext context, Playlist playlist) async {
@@ -312,6 +312,9 @@ Future<void> showPlaylistActions(BuildContext context, Playlist playlist) async 
               const SizedBox(height: 4),
               item(Icons.play_arrow_rounded, 'Play', _PlaylistAction.play, enabled: !empty),
               item(Icons.shuffle_rounded, 'Shuffle', _PlaylistAction.shuffle, enabled: !empty),
+              item(Icons.add_to_queue_rounded, 'Add to queue', _PlaylistAction.queue, enabled: !empty),
+              if (store.playlists!.first != playlist)
+                item(Icons.vertical_align_top_rounded, 'Move to top', _PlaylistAction.top),
               item(Icons.edit_rounded, 'Rename', _PlaylistAction.rename),
               item(Icons.palette_outlined, 'Change cover', _PlaylistAction.cover),
               item(Icons.delete_outline_rounded, 'Delete playlist', _PlaylistAction.delete, destructive: true),
@@ -325,9 +328,15 @@ Future<void> showPlaylistActions(BuildContext context, Playlist playlist) async 
   if (action == null || !context.mounted) return;
   switch (action) {
     case _PlaylistAction.play:
-      await PlayerController.instance.playAll(resolved.tracks);
+      await PlayerController.instance.playAll(resolved.tracks, source: playlist.source);
     case _PlaylistAction.shuffle:
-      await PlayerController.instance.shuffleAll(resolved.tracks);
+      await PlayerController.instance.shuffleAll(resolved.tracks, source: playlist.source);
+    case _PlaylistAction.queue:
+      final messenger = ScaffoldMessenger.of(context);
+      await NativeBridge.enqueue(resolved.tracks);
+      showSnack(messenger, 'Added ${songCount(resolved.tracks.length)} to the queue');
+    case _PlaylistAction.top:
+      store.moveToTop(playlist);
     case _PlaylistAction.rename:
       await renamePlaylist(context, playlist);
     case _PlaylistAction.cover:

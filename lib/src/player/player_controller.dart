@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -12,6 +13,7 @@ class PlayerController extends ChangeNotifier {
         state = event.state;
         currentUri.value = state.uri;
         isPlaying.value = state.isPlaying;
+        source.value = state.source;
         notifyListeners();
       }
     });
@@ -27,15 +29,22 @@ class PlayerController extends ChangeNotifier {
   /// rows only need to know which song is current and whether it plays.
   final currentUri = ValueNotifier<String?>(null);
   final isPlaying = ValueNotifier<bool>(false);
+  final source = ValueNotifier<PlaySource?>(null);
 
-  bool isCurrent(Track track) => state.uri == track.uri;
+  /// Plays [tracks] in order.
+  Future<void> playAll(List<Track> tracks, {PlaySource? source}) =>
+      NativeBridge.play(tracks, shuffle: false, source: source);
 
-  Future<void> playAll(List<Track> tracks, {int index = 0}) => NativeBridge.play(tracks, index: index);
+  /// Plays [tracks] from the one the user tapped, and keeps shuffling if shuffle is on. Tapping the
+  /// song that's already playing from there pauses or resumes it instead of starting it over.
+  Future<void> playFrom(List<Track> tracks, int index, {PlaySource? source}) {
+    if (state.uri == tracks[index].uri && state.source == source) return togglePlay();
+    return NativeBridge.play(tracks, index: index, source: source);
+  }
 
-  Future<void> shuffleAll(List<Track> tracks) {
+  Future<void> shuffleAll(List<Track> tracks, {PlaySource? source}) {
     if (tracks.isEmpty) return Future.value();
-    final start = DateTime.now().microsecond % tracks.length;
-    return NativeBridge.play(tracks, index: start, shuffle: true);
+    return NativeBridge.play(tracks, index: math.Random().nextInt(tracks.length), shuffle: true, source: source);
   }
 
   Future<void> togglePlay() => NativeBridge.togglePlay();
@@ -50,9 +59,9 @@ class PlayerController extends ChangeNotifier {
 
   /// Off -> all -> one -> off, like most players.
   Future<void> cycleRepeat() => NativeBridge.setRepeat(switch (state.repeat) {
-        RepeatMode.off => RepeatMode.all,
-        RepeatMode.all => RepeatMode.one,
-        RepeatMode.one => RepeatMode.off,
+        PlayerRepeat.off => PlayerRepeat.all,
+        PlayerRepeat.all => PlayerRepeat.one,
+        PlayerRepeat.one => PlayerRepeat.off,
       });
 
   @override
@@ -60,6 +69,7 @@ class PlayerController extends ChangeNotifier {
     _events.cancel();
     currentUri.dispose();
     isPlaying.dispose();
+    source.dispose();
     super.dispose();
   }
 }

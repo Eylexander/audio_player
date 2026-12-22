@@ -4,11 +4,13 @@ import '../artwork.dart';
 import '../formatting.dart';
 import '../library/folders_tab.dart';
 import '../library/library_controller.dart';
+import '../library/track_search.dart';
 import '../library/track_tile.dart';
 import '../native_bridge.dart';
 import '../player/mini_player.dart';
 import '../player/player_controller.dart';
 import '../player/track_colors.dart';
+import '../search_page.dart';
 import '../ui/common.dart';
 import '../ui/generated_cover.dart';
 import '../ui/header_scroll_view.dart';
@@ -16,21 +18,64 @@ import 'playlist_store.dart';
 import 'playlists_ui.dart';
 
 void openPlaylist(BuildContext context, Playlist playlist) {
-  Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PlaylistPage(playlist: playlist)));
+  Navigator.of(context).push(MaterialPageRoute<void>(
+    // Lets the player see that the playlist it plays from is already open.
+    settings: RouteSettings(name: playlist.source.id),
+    builder: (_) => PlaylistPage(playlist: playlist),
+  ));
 }
 
-enum _PageAction { rename, cover, folder, removeMissing, delete }
+enum _PageAction { sort, select, rename, cover, folder, removeMissing, delete }
 
 enum _FolderChoice { copy, move, stopMoving }
 
-/// One playlist: play, shuffle, add, remove and reorder songs. The page takes on the colors of
-/// its first song's cover.
-class PlaylistPage extends StatelessWidget {
+/// One playlist: play, shuffle, search, add, remove, sort and reorder songs. The page takes on the
+/// colors of its first song's cover.
+class PlaylistPage extends StatefulWidget {
   const PlaylistPage({super.key, required this.playlist});
 
   final Playlist playlist;
 
-  static const _coverSize = 208.0;
+  @override
+  State<PlaylistPage> createState() => _PlaylistPageState();
+}
+
+class _PlaylistPageState extends State<PlaylistPage> {
+  static const _coverSize = 132.0;
+
+  Playlist get playlist => widget.playlist;
+
+  bool _selecting = false;
+  final _selected = <String>{}; // Uris.
+
+  void _toggle(Track track) => setState(() => _selected.remove(track.uri) || _selected.add(track.uri));
+
+  void _select([Track? first]) => setState(() {
+        _selecting = true;
+        if (first != null) _selected.add(first.uri);
+      });
+
+  void _endSelection() => setState(() {
+        _selecting = false;
+        _selected.clear();
+      });
+
+  void _remove(BuildContext context, List<int> entryIndexes, String message) {
+    final undo = PlaylistStore.instance.removeEntries(playlist, entryIndexes);
+    showSnack(ScaffoldMessenger.of(context), message, onUndo: undo);
+  }
+
+  Future<void> _sort(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final by = await showSortSheet(
+      context,
+      title: 'Sort playlist',
+      message: 'You can still move songs by hand afterwards: long-press one, then drag it.',
+    );
+    if (by == null) return;
+    final undo = PlaylistStore.instance.sort(playlist, by);
+    showSnack(messenger, 'Sorted: ${by.label.toLowerCase()}', onUndo: undo);
+  }
 
   Future<void> _addSongs(BuildContext context) async {
     final picked = await Navigator.of(context).push<List<Track>>(
@@ -143,190 +188,245 @@ class PlaylistPage extends StatelessWidget {
         final resolved = store.resolve(playlist);
         final tracks = resolved.tracks;
         final design = CoverDesign.decode(playlist.cover);
-        return TrackThemed(
-          uri: design != null ? '${TrackColors.generated}${design.seed}' : tracks.firstOrNull?.uri,
-          child: Builder(
-            builder: (context) {
-              final theme = Theme.of(context);
-              final colors = theme.colorScheme;
-              return Scaffold(
-                extendBody: true,
-                body: Stack(
-                  children: [
-                    // Ambient glow in the playlist's colors, behind the header.
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      height: 520,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [colors.primaryContainer, colors.surface],
+        final selected = [
+          for (final (i, t) in tracks.indexed)
+            if (_selected.contains(t.uri)) (resolved.entryIndexes[i], t),
+        ];
+        return PopScope(
+          canPop: !_selecting,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) _endSelection();
+          },
+          child: TrackThemed(
+            uri: design != null ? '${TrackColors.generated}${design.seed}' : tracks.firstOrNull?.uri,
+            child: Builder(
+              builder: (context) {
+                final theme = Theme.of(context);
+                final colors = theme.colorScheme;
+                return Scaffold(
+                  extendBody: true,
+                  body: Stack(
+                    children: [
+                      // Ambient glow in the playlist's colors, behind the header.
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: 400,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [colors.primaryContainer, colors.surface],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    HeaderScrollView(
-                      title: playlist.name,
-                      transparentAppBar: true,
-                      collapseOffset: _coverSize + 40,
-                      actions: [
-                        IconButton(
-                          tooltip: 'Add songs',
-                          onPressed: () => _addSongs(context),
-                          icon: const Icon(Icons.playlist_add_rounded),
-                        ),
-                        PopupMenuButton<_PageAction>(
-                          tooltip: 'More',
-                          icon: const Icon(Icons.more_vert_rounded),
-                          onSelected: (action) async {
-                            switch (action) {
-                              case _PageAction.rename:
-                                await renamePlaylist(context, playlist);
-                              case _PageAction.cover:
-                                await showCoverPicker(context, playlist);
-                              case _PageAction.folder:
-                                await _putInFolder(context);
-                              case _PageAction.removeMissing:
-                                store.removeMissing(playlist);
-                              case _PageAction.delete:
-                                if (await deletePlaylist(context, playlist) && context.mounted) Navigator.pop(context);
-                            }
-                          },
-                          itemBuilder: (context) => [
-                            const PopupMenuItem(value: _PageAction.rename, child: Text('Rename')),
-                            const PopupMenuItem(value: _PageAction.cover, child: Text('Change cover')),
-                            if (tracks.isNotEmpty)
-                              const PopupMenuItem(value: _PageAction.folder, child: Text('Put songs in a folder…')),
+                      // Rows draw their ripples and selection on this, over the glow.
+                      Material(
+                        type: MaterialType.transparency,
+                        child: HeaderScrollView(
+                          title: _selecting ? '${selected.length} selected' : playlist.name,
+                          transparentAppBar: true,
+                          collapseOffset: _coverSize - 24,
+                          alwaysShowTitle: _selecting,
+                          actions: _selecting
+                              ? [
+                                  IconButton(
+                                    tooltip: 'Select all',
+                                    onPressed: () => setState(() => _selected.addAll(tracks.map((t) => t.uri))),
+                                    icon: const Icon(Icons.select_all_rounded),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Cancel',
+                                    onPressed: _endSelection,
+                                    icon: const Icon(Icons.close_rounded),
+                                  ),
+                                ]
+                              : [
+                                  if (tracks.length > 1)
+                                    IconButton(
+                                      tooltip: 'Search in this playlist',
+                                      onPressed: () => openSearch(context, playlist: playlist),
+                                      icon: const Icon(Icons.search_rounded),
+                                    ),
+                                  IconButton(
+                                    tooltip: 'Add songs',
+                                    onPressed: () => _addSongs(context),
+                                    icon: const Icon(Icons.playlist_add_rounded),
+                                  ),
+                                  PopupMenuButton<_PageAction>(
+                                    tooltip: 'More',
+                                    icon: const Icon(Icons.more_vert_rounded),
+                                    onSelected: (action) async {
+                                      switch (action) {
+                                        case _PageAction.sort:
+                                          await _sort(context);
+                                        case _PageAction.select:
+                                          _select();
+                                        case _PageAction.rename:
+                                          await renamePlaylist(context, playlist);
+                                        case _PageAction.cover:
+                                          await showCoverPicker(context, playlist);
+                                        case _PageAction.folder:
+                                          await _putInFolder(context);
+                                        case _PageAction.removeMissing:
+                                          store.removeMissing(playlist);
+                                        case _PageAction.delete:
+                                          if (await deletePlaylist(context, playlist) && context.mounted) Navigator.pop(context);
+                                      }
+                                    },
+                                    itemBuilder: (context) => [
+                                      if (tracks.length > 1)
+                                        const PopupMenuItem(value: _PageAction.sort, child: Text('Sort songs…')),
+                                      if (tracks.isNotEmpty)
+                                        const PopupMenuItem(value: _PageAction.select, child: Text('Select songs')),
+                                      const PopupMenuItem(value: _PageAction.rename, child: Text('Rename')),
+                                      const PopupMenuItem(value: _PageAction.cover, child: Text('Change cover')),
+                                      if (tracks.isNotEmpty)
+                                        const PopupMenuItem(value: _PageAction.folder, child: Text('Put songs in a folder…')),
+                                      if (resolved.missing > 0)
+                                        const PopupMenuItem(value: _PageAction.removeMissing, child: Text('Remove missing songs')),
+                                      const PopupMenuItem(value: _PageAction.delete, child: Text('Delete playlist')),
+                                    ],
+                                  ),
+                                ],
+                          header: Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                            child: Column(
+                              children: [
+                                Row(
+                                  children: [
+                                    DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(24),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: colors.shadow.withValues(alpha: 0.22),
+                                            blurRadius: 24,
+                                            offset: const Offset(0, 10),
+                                          ),
+                                        ],
+                                      ),
+                                      child: Semantics(
+                                        button: true,
+                                        label: 'Change cover',
+                                        child: GestureDetector(
+                                          onTap: () => showCoverPicker(context, playlist),
+                                          child: PlaylistCover(playlist: playlist, size: _coverSize, radius: 24),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 20),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          // Long-press the name to rename the playlist.
+                                          Semantics(
+                                            onLongPressHint: 'Rename',
+                                            child: GestureDetector(
+                                              onLongPress: () {
+                                                Feedback.forLongPress(context);
+                                                renamePlaylist(context, playlist);
+                                              },
+                                              child: Text(
+                                                playlist.name,
+                                                maxLines: 3,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: theme.textTheme.headlineMedium?.copyWith(color: colors.onSurface),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            playlistDetails(resolved),
+                                            style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (tracks.isNotEmpty) ...[
+                                  const SizedBox(height: 20),
+                                  PlayShuffleButtons(tracks: tracks, source: playlist.source),
+                                ],
+                              ],
+                            ),
+                          ),
+                          slivers: [
                             if (resolved.missing > 0)
-                              const PopupMenuItem(value: _PageAction.removeMissing, child: Text('Remove missing songs')),
-                            const PopupMenuItem(value: _PageAction.delete, child: Text('Delete playlist')),
-                          ],
-                        ),
-                      ],
-                      header: Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-                        child: Column(
-                          children: [
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(28),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: colors.shadow.withValues(alpha: 0.22),
-                                    blurRadius: 28,
-                                    offset: const Offset(0, 14),
+                              SliverToBoxAdapter(
+                                child: _MissingBanner(count: resolved.missing, onRemove: () => store.removeMissing(playlist)),
+                              ),
+                            if (tracks.isEmpty)
+                              SliverFillRemaining(
+                                hasScrollBody: false,
+                                child: EmptyState(
+                                  icon: Icons.music_note_rounded,
+                                  title: 'Nothing here yet',
+                                  message: 'Pick songs from your library to fill this playlist.',
+                                  action: FilledButton.icon(
+                                    onPressed: () => _addSongs(context),
+                                    icon: const Icon(Icons.add_rounded),
+                                    label: const Text('Add songs'),
                                   ),
-                                ],
-                              ),
-                              child: Semantics(
-                                button: true,
-                                label: 'Change cover',
-                                child: GestureDetector(
-                                  onTap: () => showCoverPicker(context, playlist),
-                                  child: PlaylistCover(playlist: playlist, size: _coverSize, radius: 28),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(height: 20),
-                            // Long-press the name to rename the playlist.
-                            Semantics(
-                              onLongPressHint: 'Rename',
-                              child: GestureDetector(
-                                onLongPress: () {
-                                  Feedback.forLongPress(context);
-                                  renamePlaylist(context, playlist);
+                              )
+                            else
+                              SliverReorderableList(
+                                itemCount: tracks.length,
+                                onReorder: (from, to) {
+                                  if (to > from) to--;
+                                  store.moveEntry(playlist, resolved.entryIndexes[from], resolved.entryIndexes[to]);
                                 },
-                                child: Text(
-                                  playlist.name,
-                                  textAlign: TextAlign.center,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.headlineMedium?.copyWith(color: colors.onSurface),
+                                proxyDecorator: (child, index, animation) => Material(
+                                  color: colors.surfaceContainerHigh,
+                                  elevation: 6,
+                                  shadowColor: colors.shadow.withValues(alpha: 0.4),
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: child,
+                                ),
+                                // Long-press a song, then drag it.
+                                itemBuilder: (context, i) => ReorderableDelayedDragStartListener(
+                                  key: ValueKey('${resolved.entryIndexes[i]}:${tracks[i].uri}'),
+                                  index: i,
+                                  enabled: !_selecting,
+                                  child: TrackTile(
+                                    track: tracks[i],
+                                    selected: _selecting ? _selected.contains(tracks[i].uri) : null,
+                                    onTap: _selecting
+                                        ? () => _toggle(tracks[i])
+                                        : () => PlayerController.instance.playFrom(tracks, i, source: playlist.source),
+                                    onSelect: () => _select(tracks[i]),
+                                    onRemoveFromPlaylist: () => _remove(
+                                      context,
+                                      [resolved.entryIndexes[i]],
+                                      'Removed “${tracks[i].title}”',
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              playlistDetails(resolved),
-                              style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
-                            ),
-                            if (tracks.isNotEmpty) ...[
-                              const SizedBox(height: 20),
-                              PlayShuffleButtons(tracks: tracks),
-                            ],
                           ],
                         ),
                       ),
-                      slivers: [
-                        if (resolved.missing > 0)
-                          SliverToBoxAdapter(
-                            child: _MissingBanner(count: resolved.missing, onRemove: () => store.removeMissing(playlist)),
-                          ),
-                        if (tracks.isEmpty)
-                          SliverFillRemaining(
-                            hasScrollBody: false,
-                            child: EmptyState(
-                              icon: Icons.music_note_rounded,
-                              title: 'Nothing here yet',
-                              message: 'Pick songs from your library to fill this playlist.',
-                              action: FilledButton.icon(
-                                onPressed: () => _addSongs(context),
-                                icon: const Icon(Icons.add_rounded),
-                                label: const Text('Add songs'),
-                              ),
-                            ),
-                          )
-                        else ...[
-                          SliverToBoxAdapter(
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.drag_indicator_rounded, size: 16, color: colors.onSurfaceVariant),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    'Long-press a song, then drag it to reorder',
-                                    style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          SliverReorderableList(
-                            itemCount: tracks.length,
-                            onReorder: (from, to) {
-                              if (to > from) to--;
-                              store.moveEntry(playlist, resolved.entryIndexes[from], resolved.entryIndexes[to]);
-                            },
-                            proxyDecorator: (child, index, animation) => Material(
-                              color: colors.surfaceContainerHigh,
-                              elevation: 6,
-                              shadowColor: colors.shadow.withValues(alpha: 0.4),
-                              borderRadius: BorderRadius.circular(16),
-                              child: child,
-                            ),
-                            itemBuilder: (context, i) => ReorderableDelayedDragStartListener(
-                              key: ValueKey('${resolved.entryIndexes[i]}:${tracks[i].uri}'),
-                              index: i,
-                              child: TrackTile(
-                                track: tracks[i],
-                                onTap: () => PlayerController.instance.playAll(tracks, index: i),
-                                onRemoveFromPlaylist: () => store.removeEntry(playlist, resolved.entryIndexes[i]),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ],
-                ),
-                bottomNavigationBar: const MiniPlayer(),
-              );
-            },
+                    ],
+                  ),
+                  bottomNavigationBar: _selecting
+                      ? SelectionBar(
+                          tracks: [for (final (_, t) in selected) t],
+                          onDone: _endSelection,
+                          onRemove: () {
+                            _remove(context, [for (final (i, _) in selected) i], 'Removed ${songCount(selected.length)}');
+                            _endSelection();
+                          },
+                        )
+                      : const MiniPlayer(),
+                );
+              },
+            ),
           ),
         );
       },
@@ -347,22 +447,21 @@ class _MissingBanner extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Material(
-        color: colors.errorContainer,
+        color: colors.surfaceContainerHighest, // News, not an alarm.
         borderRadius: BorderRadius.circular(18),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
           child: Row(
             children: [
-              Icon(Icons.link_off_rounded, color: colors.onErrorContainer),
+              Icon(Icons.link_off_rounded, color: colors.onSurfaceVariant),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   '${songCount(count)} not found on this device (moved or deleted).',
-                  style: theme.textTheme.bodyMedium?.copyWith(color: colors.onErrorContainer),
+                  style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurface),
                 ),
               ),
               TextButton(
-                style: TextButton.styleFrom(foregroundColor: colors.onErrorContainer),
                 onPressed: onRemove,
                 child: const Text('Remove'),
               ),
@@ -389,6 +488,11 @@ class _TrackPickerPageState extends State<TrackPickerPage> {
   final _selected = <String, Track>{}; // Insertion-ordered: keeps the order songs were checked.
   String _query = '';
 
+  /// Newest first: a playlist mostly gets the songs downloaded since the last visit.
+  TrackSort _sort = TrackSort.newest;
+
+  static double _chipsHeight(BuildContext context) => 36 + MediaQuery.textScalerOf(context).scale(20);
+
   @override
   Widget build(BuildContext context) {
     final library = LibraryController.instance;
@@ -414,17 +518,39 @@ class _TrackPickerPageState extends State<TrackPickerPage> {
           ],
         ),
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(64),
+          preferredSize: Size.fromHeight(64 + _chipsHeight(context)),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            child: TextField(
-              textInputAction: TextInputAction.search,
-              decoration: const InputDecoration(
-                hintText: 'Search songs, artists, albums',
-                prefixIcon: Icon(Icons.search_rounded),
-                contentPadding: EdgeInsets.symmetric(vertical: 12),
-              ),
-              onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  textInputAction: TextInputAction.search,
+                  decoration: const InputDecoration(
+                    hintText: 'Search songs, artists, albums',
+                    prefixIcon: Icon(Icons.search_rounded),
+                    contentPadding: EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  onChanged: (v) => setState(() => _query = v.trim()),
+                ),
+                SizedBox(
+                  height: _chipsHeight(context),
+                  child: Row(
+                    children: [
+                      for (final sort in const [TrackSort.newest, TrackSort.title, TrackSort.artist]) ...[
+                        ChoiceChip(
+                          label: Text(sort.label),
+                          selected: _sort == sort,
+                          showCheckmark: false,
+                          onSelected: (_) => setState(() => _sort = sort),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -435,7 +561,7 @@ class _TrackPickerPageState extends State<TrackPickerPage> {
           if (library.hasPermission == false) return const PermissionNeeded();
           final all = library.tracks;
           if (all == null) return const Center(child: CircularProgressIndicator());
-          final tracks = _query.isEmpty ? all : all.where((t) => matchesTrack(t, _query)).toList();
+          final tracks = searchTracks(_sort.apply(all), _query);
           if (tracks.isEmpty) {
             return EmptyState(
               icon: Icons.search_off_rounded,
@@ -464,7 +590,7 @@ class _TrackPickerPageState extends State<TrackPickerPage> {
                 subtitle: Text(
                   already
                       ? 'Already in this playlist'
-                      : [track.artistOrUnknown, if (track.durationMs > 0) formatShort(track.durationMs)].join(' · '),
+                      : track.details,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -491,10 +617,3 @@ class _TrackPickerPageState extends State<TrackPickerPage> {
     );
   }
 }
-
-/// Search over a song's title, artist, album and file name. [query] must be lowercase.
-bool matchesTrack(Track t, String query) =>
-    t.title.toLowerCase().contains(query) ||
-    (t.artist?.toLowerCase().contains(query) ?? false) ||
-    (t.album?.toLowerCase().contains(query) ?? false) ||
-    t.displayName.toLowerCase().contains(query);

@@ -133,7 +133,8 @@ class _CoverPainter extends CustomPainter {
       final baseY = size.height * (0.3 + b * 0.16);
       final amplitude = size.height * (0.05 + 0.04 * _random());
       final path = Path()..moveTo(0, size.height);
-      for (var x = 0.0; x <= size.width; x += size.width / 48) {
+      for (var i = 0; i <= 48; i++) {
+        final x = size.width * i / 48;
         final t = x / size.width * math.pi * 2 * frequency + phase + b * 0.9;
         path.lineTo(x, baseY + math.sin(t) * amplitude);
       }

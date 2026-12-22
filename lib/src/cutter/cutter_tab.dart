@@ -36,7 +36,7 @@ class CutterTab extends StatelessWidget {
           child: HeaderScrollView(
             title: 'Cutter',
             subtitle: 'Lossless: the audio is never re-encoded',
-            actions: homeActions(context),
+            actions: [searchAction(context), settingsAction(context)],
             slivers: [
               SliverPadding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -116,7 +116,7 @@ class CutterTab extends StatelessWidget {
                         formatSize(track.sizeBytes),
                         if (track.dateAdded != null) formatDate(track.dateAdded!),
                       ].join(' · '),
-                      onTap: () => PlayerController.instance.playAll(saved, index: i),
+                      onTap: () => PlayerController.instance.playFrom(saved, i, source: const PlaySource('cuts', 'Saved cuts')),
                     );
                   },
                 ),

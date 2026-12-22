@@ -16,20 +16,62 @@ import 'playlists/playlist_store.dart';
 import 'playlists/playlists_tab.dart';
 import 'search_page.dart';
 import 'settings.dart';
+import 'ui/common.dart';
 
-/// Search and settings, at the top right of every tab.
-List<Widget> homeActions(BuildContext context) => [
-      IconButton(
-        tooltip: 'Search',
-        onPressed: () => openSearch(context),
-        icon: const Icon(Icons.search_rounded),
+Widget searchAction(BuildContext context) => IconButton(
+      tooltip: 'Search',
+      onPressed: () => openSearch(context),
+      icon: const Icon(Icons.search_rounded),
+    );
+
+Widget settingsAction(BuildContext context) => IconButton(
+      tooltip: 'Settings',
+      onPressed: () => openSettings(context),
+      icon: const Icon(Icons.settings_outlined),
+    );
+
+/// The way to any song, at the top of the Playlists and Folders tabs. It looks like a text field
+/// and opens the search page.
+class SearchPill extends StatelessWidget {
+  const SearchPill({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      child: Material(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => openSearch(context),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 52),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Icon(Icons.search_rounded, color: colors.onSurfaceVariant),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Songs, playlists, folders',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
-      IconButton(
-        tooltip: 'Settings',
-        onPressed: () => openSettings(context),
-        icon: const Icon(Icons.settings_outlined),
-      ),
-    ];
+    );
+  }
+}
 
 /// Main screen: Playlists (the default), Folders and Cutter, with the mini player above the
 /// navigation bar.
@@ -50,6 +92,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _events = NativeBridge.events.listen((event) {
       if (event is IncomingEvent) _handleIncoming();
+      if (event is PlayerErrorEvent && mounted) {
+        showSnack(ScaffoldMessenger.of(context), 'Couldn’t play “${event.title}”. Was it moved or deleted?');
+      }
     });
     LibraryController.instance.load();
     PlaylistStore.instance.load();
