@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import com.eylexander.audio_cutter.data.AudioLibrary
 import org.json.JSONArray
 import org.json.JSONObject
@@ -71,11 +72,15 @@ object QueueItems {
  * was closed. The queue is a file, written only when it changes; the rest are preferences.
  */
 class QueueStore(context: Context) {
-    class Saved(val items: List<MediaItem>, val index: Int, val positionMs: Long, val shuffle: Boolean, val repeat: Int)
+    class Saved(val items: List<MediaItem>, val index: Int, val positionMs: Long)
 
     private val file = File(context.filesDir, "queue.json")
     private val prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
     private val writer = Executors.newSingleThreadExecutor()
+
+    // Apart from [load]: they're the user's choice, and stay even when there's no queue to restore.
+    val shuffle get() = prefs.getBoolean("shuffle", false)
+    val repeat get() = prefs.getInt("repeat", Player.REPEAT_MODE_OFF)
 
     fun load(): Saved? = try {
         val json = if (file.exists()) JSONArray(file.readText()) else JSONArray()
@@ -103,8 +108,6 @@ class QueueStore(context: Context) {
                 items,
                 at.coerceAtLeast(0),
                 if (at >= 0) prefs.getLong("positionMs", 0) else 0,
-                prefs.getBoolean("shuffle", false),
-                prefs.getInt("repeat", 0),
             )
         }
     } catch (e: Exception) {

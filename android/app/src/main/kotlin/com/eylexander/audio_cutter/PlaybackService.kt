@@ -166,10 +166,10 @@ class PlaybackService : MediaSessionService() {
         // PlayerBridge shuffles the queue itself, so the player goes through it as it is. Its
         // shuffle mode only remembers that the queue is shuffled.
         player.setShuffleOrder(ShuffleOrder.UnshuffledShuffleOrder(0))
+        player.shuffleModeEnabled = store.shuffle
+        player.repeatMode = store.repeat
         store.load()?.let {
             player.setMediaItems(it.items, it.index, it.positionMs)
-            player.shuffleModeEnabled = it.shuffle
-            player.repeatMode = it.repeat
             player.prepare()
         }
         player.addListener(listener)

@@ -107,6 +107,8 @@ adb lives at `$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe`.
   track in the background, so the waveform is ready when the screen opens.
 - Swiping the mini player's song (or the now-playing cover) sideways skips with a slide (`SwipeToSkip`); song
   changes from buttons or the notification slide in too.
+- The now-playing cover takes the height the controls leave, so nothing under it may change height when a button is
+  pressed. The "Up next" card always has two lines for that reason (`test/now_playing_layout_test.dart`).
 - Launcher icon: a play triangle drawn as waveform bars, on an indigo gradient (`ic_launcher_background.xml`).
 - Generated covers have styles (`CoverStyle`: bars, waves, rings, halftone, sunset, shapes). Bars is the default
   for songs; a playlist can pick any of them as its cover (`cover: "waves:<seed>"` in the JSON), and its page is
@@ -129,6 +131,9 @@ adb lives at `$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe`.
   songs, `PlaylistStore.addTracks` also queues them when that playlist is the one playing.
 - The queue is saved in `filesDir/queue.json` and the position in the `playback` prefs, every 5 s and on changes. It's
   restored paused when the service starts.
+- Repeat and shuffle are in the `playback` prefs too, and are restored **even without a queue** (`QueueStore.repeat`,
+  `shuffle`). They used to be part of the restored queue, so an empty one (after playing a file opened from another
+  app, for example) turned them off.
 - Sleep timer: minutes (6 s fade out) or end of song (`pauseAtEndOfMediaItems`), then the next song is cued.
 - A missing file is skipped in the direction the user was going, with a snack. Two settings matter for local files:
   no load retries (the default policy waits 3 s), and **no minimum buffer to start**. With ExoPlayer's default of

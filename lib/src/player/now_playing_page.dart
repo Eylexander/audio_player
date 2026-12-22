@@ -348,6 +348,15 @@ class _UpNext extends StatelessWidget {
     final colors = theme.colorScheme;
     final s = state;
     final small = theme.textTheme.labelMedium?.copyWith(color: colors.onSurfaceVariant);
+    // Always two lines: the cover takes the space that's left, so a card that changes height would
+    // move the whole screen.
+    final (caption, title) = switch (s) {
+      PlayerState(repeat: PlayerRepeat.one) ||
+      PlayerState(repeat: PlayerRepeat.all, nextTitle: null) =>
+        ('Repeating this song', s.title ?? ''),
+      PlayerState(:final nextTitle?) => ('Up next', nextTitle),
+      _ => ('Up next', 'Nothing, this is the last song'),
+    };
     return Semantics(
       button: true,
       hint: 'Opens the queue',
@@ -364,22 +373,18 @@ class _UpNext extends StatelessWidget {
                 Icon(Icons.queue_music_rounded, color: colors.onSurfaceVariant),
                 const SizedBox(width: 14),
                 Expanded(
-                  child: s.repeat == PlayerRepeat.one
-                      ? Text('Repeating this song', style: theme.textTheme.titleSmall)
-                      : s.nextTitle == null
-                          ? Text('Last song in the queue', style: theme.textTheme.titleSmall)
-                          : Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Up next', style: small),
-                                Text(
-                                  s.nextTitle!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.titleSmall,
-                                ),
-                              ],
-                            ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(caption, maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall,
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Text('${s.index + 1} of ${s.count}', style: small),
